@@ -18,7 +18,7 @@
 #   - zai-usage.sh in the same directory as this script
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ZAI_USAGE="$SCRIPT_DIR/zai-usage.sh"
+ZAI_USAGE="${ZAI_USAGE:-$SCRIPT_DIR/zai-usage.sh}"
 
 # Only activate for Z.ai providers
 base_url="${ANTHROPIC_BASE_URL:-}"
@@ -31,7 +31,7 @@ fi
 input=$(cat)
 
 # Only act on error code 1308 (rate limit)
-if ! echo "$input" | grep -q '"code":"1308"'; then
+if ! echo "$input" | jq -e '.error.code == "1308"' > /dev/null 2>&1; then
   exit 0
 fi
 

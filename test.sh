@@ -51,36 +51,37 @@ assert_exits_immediately "bigmodel.cn URL, no error" \
 
 echo ""
 
-# --- Mock zai-usage.sh helper ---
+# --- Mock zai-usage.sh via ZAI_USAGE env var (never touches real file) ---
 MOCK_DIR=$(mktemp -d)
-trap "restore_zaiu; rm -rf $MOCK_DIR" EXIT
+trap "rm -rf $MOCK_DIR" EXIT
 
-run_with_mock_zaiu() {
+make_mock_zaiu() {
   local next_reset_in="$1"
-  cat > "$MOCK_DIR/zai-usage.sh" << EOF
+  local mock="$MOCK_DIR/zai-usage-${next_reset_in//[^a-zA-Z0-9]/_}.sh"
+  cat > "$mock" << EOF
 #!/bin/bash
 echo '{"percentage":"100%","nextResetTimeEpoch":9999999999,"nextResetIn":"$next_reset_in"}'
 EOF
-  chmod +x "$MOCK_DIR/zai-usage.sh"
-  [ -f "$SCRIPT_DIR/zai-usage.sh" ] && cp "$SCRIPT_DIR/zai-usage.sh" "$SCRIPT_DIR/zai-usage.sh.orig"
-  cp "$MOCK_DIR/zai-usage.sh" "$SCRIPT_DIR/zai-usage.sh"
+  chmod +x "$mock"
+  echo "$mock"
 }
 
-restore_zaiu() {
-  [ -f "$SCRIPT_DIR/zai-usage.sh.orig" ] && mv "$SCRIPT_DIR/zai-usage.sh.orig" "$SCRIPT_DIR/zai-usage.sh"
-}
-
-# --- jq-based parsing: pretty JSON with spaces ---
 echo "JSON parsing (jq, handles spaces after colons):"
 
-# Mock returns pretty-printed JSON — previously grep would miss it
-run_with_mock_zaiu "0s"
-assert_exits_immediately "jq parses nextResetIn from pretty JSON (0s skips sleep)" \
-  bash -c "echo '{\"error\":{\"code\":\"1308\"}}' | ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic $HOOK"
-restore_zaiu
+# "0s" → total=0 → skips sleep
+mock=$(make_mock_zaiu "0s")
+assert_exits_immediately "jq parses nextResetIn=0s, skips sleep" \
+  bash -c "echo '{\"error\":{\"code\":\"1308\"}}' | \
+    ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ZAI_USAGE=$mock $HOOK"
+
+# Bare "6m" (no seconds component) — parser must still work
+mock=$(make_mock_zaiu "0m")
+assert_exits_immediately "jq parses bare nextResetIn=0m (no seconds), skips sleep" \
+  bash -c "echo '{\"error\":{\"code\":\"1308\"}}' | \
+    ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ZAI_USAGE=$mock $HOOK"
 
 # Note: when zaiu returns no nextResetIn, the hook sleeps 360s as a conservative
-# fallback. That path is intentionally not tested here (would block for 6 minutes).
+# fallback — intentionally not tested here (would block for 6 minutes).
 echo "  SKIP: fallback 360s sleep path — intentional, run manually to verify"
 
 echo ""
@@ -109,16 +110,18 @@ check_parse() {
   fi
 }
 
-check_parse "6m 0s"    420     # 360 + 60
-check_parse "1h 0m 0s" 3660    # 3600 + 60
-check_parse "1h 30m 0s" 5460   # 5400 + 60
-check_parse "0m 45s"   105     # 45 + 60
-check_parse "4h 59m 0s" 18000  # 17940 + 60
-check_parse "0m 30s"   90      # 30 + 60 — sub-minute, previously lost
+check_parse "6m"       420     # bare minutes (no seconds suffix)
+check_parse "1h"       3660    # bare hours (no minutes/seconds suffix)
+check_parse "6m 0s"    420     # with seconds component
+check_parse "1h 0m 0s" 3660    # full format
+check_parse "1h 30m 0s" 5460
+check_parse "0m 45s"   105     # sub-minute
+check_parse "0m 30s"   90      # sub-minute, previously truncated to 0
+check_parse "4h 59m 0s" 18000
 
 echo ""
 
-# --- zai-usage.sh format_duration seconds ---
+# --- zai-usage.sh format_duration ---
 echo "zai-usage.sh format_duration includes seconds:"
 
 check_duration() {
@@ -148,8 +151,8 @@ check_duration() {
 }
 
 check_duration 0        "0s"
-check_duration 30000    "30s"          # 30s — previously lost as "0m"
-check_duration 59000    "59s"          # 59s — previously lost as "0m"
+check_duration 30000    "30s"
+check_duration 59000    "59s"
 check_duration 360000   "6m 0s"
 check_duration 3600000  "1h 0s"
 check_duration 5400000  "1h 30m 0s"

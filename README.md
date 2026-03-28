@@ -33,7 +33,7 @@ Rate limit hit → hook runs → queries Z.ai API → sleeps 6m → Claude Code 
 ### Option A: Automatic (recommended)
 
 ```bash
-git clone https://github.com/your-username/zai-rate-limit-hook
+git clone https://github.com/luandro/zai-rate-limit-hook
 cd zai-rate-limit-hook
 ./install.sh
 ```
