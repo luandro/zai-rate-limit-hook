@@ -37,7 +37,7 @@ fi
 
 # Get reset time from Z.ai API
 zaiu_output=$("$ZAI_USAGE" 2>/dev/null)
-next_reset_in=$(echo "$zaiu_output" | grep -o '"nextResetIn":"[^"]*"' | cut -d'"' -f4)
+next_reset_in=$(echo "$zaiu_output" | jq -r '.nextResetIn // empty' 2>/dev/null)
 
 if [ -z "$next_reset_in" ]; then
   # Fallback: sleep 6 minutes if we can't determine reset time

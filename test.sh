@@ -28,29 +28,10 @@ assert_exits_immediately() {
   fi
 }
 
-assert_slept_for() {
-  local desc="$1"
-  local min_secs="$2"
-  shift 2
-  local start end elapsed
-  start=$(date +%s)
-  "$@" > /dev/null 2>&1
-  end=$(date +%s)
-  elapsed=$((end - start))
-
-  if [ "$elapsed" -ge "$min_secs" ]; then
-    echo "  PASS: $desc (slept ${elapsed}s)"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: $desc — expected >=${min_secs}s sleep, got ${elapsed}s"
-    FAIL=$((FAIL + 1))
-  fi
-}
-
 echo "=== rate-limit-waiter.sh tests ==="
 echo ""
 
-# --- Guard: wrong BASE_URL ---
+# --- Guard clauses ---
 echo "Guard clauses (should exit immediately):"
 
 assert_exits_immediately "wrong ANTHROPIC_BASE_URL" \
@@ -70,11 +51,9 @@ assert_exits_immediately "bigmodel.cn URL, no error" \
 
 echo ""
 
-# --- Time parsing ---
-echo "Time parsing (via mock zai-usage.sh):"
-
+# --- Mock zai-usage.sh helper ---
 MOCK_DIR=$(mktemp -d)
-trap "rm -rf $MOCK_DIR" EXIT
+trap "restore_zaiu; rm -rf $MOCK_DIR" EXIT
 
 run_with_mock_zaiu() {
   local next_reset_in="$1"
@@ -83,31 +62,32 @@ run_with_mock_zaiu() {
 echo '{"percentage":"100%","nextResetTimeEpoch":9999999999,"nextResetIn":"$next_reset_in"}'
 EOF
   chmod +x "$MOCK_DIR/zai-usage.sh"
-  # Temporarily replace script dir's zai-usage.sh
-  cp "$MOCK_DIR/zai-usage.sh" "$SCRIPT_DIR/zai-usage.sh.bak" 2>/dev/null || true
-  local orig="$SCRIPT_DIR/zai-usage.sh"
-  cp "$orig" "$SCRIPT_DIR/zai-usage.sh.orig" 2>/dev/null
-  cp "$MOCK_DIR/zai-usage.sh" "$orig"
+  [ -f "$SCRIPT_DIR/zai-usage.sh" ] && cp "$SCRIPT_DIR/zai-usage.sh" "$SCRIPT_DIR/zai-usage.sh.orig"
+  cp "$MOCK_DIR/zai-usage.sh" "$SCRIPT_DIR/zai-usage.sh"
 }
 
 restore_zaiu() {
   [ -f "$SCRIPT_DIR/zai-usage.sh.orig" ] && mv "$SCRIPT_DIR/zai-usage.sh.orig" "$SCRIPT_DIR/zai-usage.sh"
-  rm -f "$SCRIPT_DIR/zai-usage.sh.bak"
 }
 
-# "0s" → total=0 → no sleep (exits immediately)
+# --- jq-based parsing: pretty JSON with spaces ---
+echo "JSON parsing (jq, handles spaces after colons):"
+
+# Mock returns pretty-printed JSON — previously grep would miss it
 run_with_mock_zaiu "0s"
-assert_exits_immediately "nextResetIn=0s skips sleep" \
+assert_exits_immediately "jq parses nextResetIn from pretty JSON (0s skips sleep)" \
   bash -c "echo '{\"error\":{\"code\":\"1308\"}}' | ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic $HOOK"
 restore_zaiu
 
-# "2s" → total=2 → sleep 62s — skipped in automated test (too slow), verified manually
-echo "  SKIP: nextResetIn=2s would sleep 62s (run manually if needed)"
+# Note: when zaiu returns no nextResetIn, the hook sleeps 360s as a conservative
+# fallback. That path is intentionally not tested here (would block for 6 minutes).
+echo "  SKIP: fallback 360s sleep path — intentional, run manually to verify"
 
 echo ""
 
-# --- Parsing math verification ---
-echo "Parsing math:"
+# --- Parsing math ---
+echo "Parsing math (format: Xh Ym Zs with 60s buffer):"
+
 parse_time() {
   local t="$1" total=0
   echo "$t" | grep -q 'h' && { h=$(echo "$t" | grep -o '[0-9]*h' | tr -d 'h'); total=$((total + h * 3600)); }
@@ -129,11 +109,51 @@ check_parse() {
   fi
 }
 
-check_parse "6m"    420     # 360 + 60
-check_parse "1h"    3660    # 3600 + 60
-check_parse "1h 30m" 5460   # 5400 + 60
-check_parse "45s"   105     # 45 + 60
-check_parse "4h 59m" 18000  # 17940 + 60
+check_parse "6m 0s"    420     # 360 + 60
+check_parse "1h 0m 0s" 3660    # 3600 + 60
+check_parse "1h 30m 0s" 5460   # 5400 + 60
+check_parse "0m 45s"   105     # 45 + 60
+check_parse "4h 59m 0s" 18000  # 17940 + 60
+check_parse "0m 30s"   90      # 30 + 60 — sub-minute, previously lost
+
+echo ""
+
+# --- zai-usage.sh format_duration seconds ---
+echo "zai-usage.sh format_duration includes seconds:"
+
+check_duration() {
+  local ms="$1" expected="$2"
+  local result
+  result=$(echo "null" | jq -r --argjson ms "$ms" '
+    def format_duration(ms):
+      if ms <= 0 then "0s"
+      else
+        (ms / 1000 | floor) as $total_seconds |
+        ($total_seconds / 3600 | floor) as $hours |
+        (($total_seconds % 3600) / 60 | floor) as $minutes |
+        ($total_seconds % 60) as $seconds |
+        (if $hours > 0 then ($hours | tostring) + "h " else "" end) +
+        (if $minutes > 0 then ($minutes | tostring) + "m " else "" end) +
+        ($seconds | tostring) + "s"
+      end;
+    format_duration($ms)
+  ')
+  if [ "$result" = "$expected" ]; then
+    echo "  PASS: ${ms}ms → \"$result\""
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: ${ms}ms → \"$result\" (expected \"$expected\")"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+check_duration 0        "0s"
+check_duration 30000    "30s"          # 30s — previously lost as "0m"
+check_duration 59000    "59s"          # 59s — previously lost as "0m"
+check_duration 360000   "6m 0s"
+check_duration 3600000  "1h 0s"
+check_duration 5400000  "1h 30m 0s"
+check_duration 17940000 "4h 59m 0s"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

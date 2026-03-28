@@ -41,8 +41,10 @@ if [ ! -f "$SETTINGS" ]; then
   echo '{"hooks":{}}' > "$SETTINGS"
 fi
 
-# Check if hook already registered
-if grep -q "zai-rate-limit" "$SETTINGS" 2>/dev/null; then
+# Check if hook already registered (structurally, not by substring)
+if jq -e --arg cmd "$HOOK_DIR/rate-limit-waiter.sh" \
+  '.hooks.Stop[]?.hooks[]? | select(.command == $cmd)' \
+  "$SETTINGS" > /dev/null 2>&1; then
   echo "Hook already present in $SETTINGS — skipping."
 else
   # Inject into Stop array (create it if absent)

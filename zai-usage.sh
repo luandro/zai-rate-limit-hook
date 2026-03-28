@@ -11,7 +11,7 @@
 #   {
 #     "percentage": "100%",
 #     "nextResetTimeEpoch": 1774659628502,
-#     "nextResetIn": "6m"
+#     "nextResetIn": "6m 0s"
 #   }
 #
 # Usage:
@@ -33,12 +33,15 @@ RESPONSE=$(curl -s -X GET "$API_URL" \
 
 echo "$RESPONSE" | jq -r '
   def format_duration(ms):
-    if ms <= 0 then "0m"
+    if ms <= 0 then "0s"
     else
       (ms / 1000 | floor) as $total_seconds |
       ($total_seconds / 3600 | floor) as $hours |
       (($total_seconds % 3600) / 60 | floor) as $minutes |
-      (if $hours > 0 then ($hours | tostring) + "h " else "" end) + ($minutes | tostring) + "m"
+      ($total_seconds % 60) as $seconds |
+      (if $hours > 0 then ($hours | tostring) + "h " else "" end) +
+      (if $minutes > 0 then ($minutes | tostring) + "m " else "" end) +
+      ($seconds | tostring) + "s"
     end;
 
   if .data.limits != null then
